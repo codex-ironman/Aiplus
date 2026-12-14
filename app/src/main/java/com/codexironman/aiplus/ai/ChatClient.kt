@@ -1,12 +1,13 @@
 package com.codexironman.aiplus.ai
 
-import android.util.Base64
 import com.codexironman.aiplus.core.ApiException
+import com.codexironman.aiplus.core.B64
 import com.codexironman.aiplus.core.CallRef
 import com.codexironman.aiplus.core.Http
 import com.codexironman.aiplus.core.Media
 import com.codexironman.aiplus.core.jarrOf
 import com.codexironman.aiplus.core.jobj
+import com.codexironman.aiplus.core.looksLikeSse
 import com.codexironman.aiplus.core.objects
 import com.codexironman.aiplus.core.readSse
 import com.codexironman.aiplus.core.str
@@ -133,9 +134,13 @@ object ChatClient {
         if (p.type == ProviderType.OPENROUTER && m.caps.imageOut) body.put("modalities", jarrOf("image", "text"))
 
         post(p, Auth.url(p, "/chat/completions"), body, ref).use { resp ->
-            val ctype = resp.header("Content-Type") ?: ""
-            if (!ctype.contains("event-stream")) {
-                val o = JSONObject(resp.body?.string() ?: "{}")
+            if (!looksLikeSse(resp)) {
+                val raw = resp.body?.string() ?: ""
+                val o = try {
+                    JSONObject(raw.trim().ifEmpty { "{}" })
+                } catch (e: Exception) {
+                    throw ApiException(resp.code, "Unexpected response: " + raw.take(300))
+                }
                 o.optJSONObject("error")?.let { throw ApiException(500, it.str("message") ?: it.toString()) }
                 val msg = o.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
                 msg?.str("reasoning_content")?.let { onEvent(ChatEvent.Reasoning(it)) }
@@ -295,7 +300,7 @@ object ChatClient {
                     val text = part.str("text")
                     if (inline != null) {
                         val mime = inline.str("mimeType") ?: inline.str("mime_type") ?: "image/png"
-                        val bytes = Base64.decode(inline.str("data") ?: "", Base64.DEFAULT)
+                        val bytes = B64.decode(inline.str("data") ?: "")
                         if (bytes.isNotEmpty()) onEvent(ChatEvent.Image(mime, bytes))
                     } else if (text != null) {
                         if (part.optBoolean("thought", false)) onEvent(ChatEvent.Reasoning(text)) else onEvent(ChatEvent.Text(text))

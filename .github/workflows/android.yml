@@ -60,6 +60,9 @@ jobs:
             fi
           fi
 
+      - name: API tests (mock Gemini / OpenAI / Claude servers)
+        run: gradle :app:testReleaseUnitTest --no-daemon --stacktrace
+
       - name: Build release APK
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}

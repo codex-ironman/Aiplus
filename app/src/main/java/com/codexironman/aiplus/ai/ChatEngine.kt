@@ -3,6 +3,8 @@ package com.codexironman.aiplus.ai
 import androidx.compose.runtime.mutableStateMapOf
 import com.codexironman.aiplus.AppGraph
 import com.codexironman.aiplus.core.CallRef
+import com.codexironman.aiplus.core.Http
+import com.codexironman.aiplus.core.Media
 import com.codexironman.aiplus.core.uid
 import com.codexironman.aiplus.data.ChatMessage
 import com.codexironman.aiplus.data.ChatRepo
@@ -27,7 +29,9 @@ class ChatEngine(private val scope: CoroutineScope) {
         val repo = AppGraph.chats
         val chat = repo.get(chatId) ?: return
         val user = ChatMessage(uid(), "user", text, images)
-        val title = if (chat.title == ChatRepo.NEW_TITLE && text.isNotBlank()) text.lines().first().take(40) else chat.title
+        val title = if (chat.title == ChatRepo.NEW_TITLE) {
+            text.lines().firstOrNull { it.isNotBlank() }?.take(40) ?: if (images.isNotEmpty()) "Photo" else chat.title
+        } else chat.title
         repo.update(chat.copy(messages = chat.messages + user, title = title, updated = System.currentTimeMillis()))
         run(chatId)
     }
@@ -53,7 +57,8 @@ class ChatEngine(private val scope: CoroutineScope) {
         val asstId = uid()
         val base = ChatMessage(asstId, "assistant", "", model = model?.name ?: "")
         if (model == null || provider == null) {
-            repo.update(chat.copy(messages = chat.messages + base.copy(error = "Pehle model chuno (upar 🤖 button). API key Settings mein add karo.")))
+            val msg = if (AppGraph.providers.providers.isEmpty()) "Pehle Settings mein API key jodo." else "Upar se model chuno."
+            repo.update(chat.copy(messages = chat.messages + base.copy(error = msg)))
             return
         }
         if (provider.apiKey.isBlank() && provider.type != ProviderType.OPENAI_COMPAT) {
@@ -76,12 +81,14 @@ class ChatEngine(private val scope: CoroutineScope) {
             val reasoning = StringBuilder()
             val imgs = ArrayList<String>()
             var lastUi = 0L
-            fun push(final: Boolean, error: String? = null) {
+            fun push(final: Boolean, error: String? = null, detail: String? = null) {
                 val c = repo.get(chatId) ?: return
+                // Never render huge inline base64 pictures as text while streaming.
+                val shown = if (final) text.toString() else text.toString().replace(DATA_URL, "(image…)")
                 val msgs = c.messages.map {
                     if (it.id == asstId) it.copy(
-                        text = text.toString(), reasoning = reasoning.toString(), images = imgs.toList(),
-                        pending = !final, error = error,
+                        text = shown, reasoning = reasoning.toString(), images = imgs.toList(),
+                        pending = !final, error = error, errorDetail = detail,
                     ) else it
                 }
                 repo.update(c.copy(messages = msgs, updated = System.currentTimeMillis()), persist = final)
@@ -101,19 +108,60 @@ class ChatEngine(private val scope: CoroutineScope) {
                         }
                     }
                 }
-                val empty = text.isEmpty() && imgs.isEmpty() && reasoning.isEmpty()
-                push(true, if (empty) "Khaali jawab aaya (model/permission check karo)" else null)
+                extractInlineImages(text, imgs, lastPrompt, model.name, model.caps.imageOut)
+                if (text.isEmpty() && imgs.isEmpty() && reasoning.isEmpty()) {
+                    push(true, "Model ne khaali jawab diya. Dobara try karo ya doosra model chuno.", "Empty response")
+                } else {
+                    push(true)
+                }
             } catch (e: CancellationException) {
-                push(true, if (text.isEmpty()) "Rok diya" else null)
+                push(true, if (text.isEmpty()) "Rok diya." else null)
                 throw e
             } catch (e: Exception) {
-                if (!isActive) push(true, if (text.isEmpty()) "Rok diya" else null)
-                else push(true, e.message ?: e.toString())
+                if (!isActive) {
+                    push(true, if (text.isEmpty()) "Rok diya." else null)
+                } else {
+                    val (friendly, raw) = Friendly.explain(e)
+                    push(true, friendly, raw)
+                }
             } finally {
                 busy.remove(chatId)
                 jobs.remove(chatId)
                 refs.remove(chatId)
             }
         }
+    }
+
+    /** Gateways sometimes return pictures inside the text as markdown — save them as real images. */
+    private suspend fun extractInlineImages(text: StringBuilder, imgs: MutableList<String>, prompt: String, model: String, imageModel: Boolean) {
+        val s = text.toString()
+        if (!s.contains("![")) return
+        var changed = false
+        var out = s
+        for (m in MD_IMAGE.findAll(s)) {
+            val url = m.groupValues[1]
+            val isData = url.startsWith("data:image")
+            if (!isData && !imageModel) continue
+            val img = try {
+                Media.decodeDataUrl(url) ?: if (url.startsWith("http")) {
+                    val b = Http.bytes(url, emptyMap())
+                    if (Media.isImage(b)) Media.sniffMime(b) to b else null
+                } else null
+            } catch (e: Exception) {
+                null
+            } ?: continue
+            imgs.add(AppGraph.media.addImage(img.second, img.first, prompt, model).path)
+            out = out.replace(m.value, "")
+            changed = true
+        }
+        if (changed) {
+            text.setLength(0)
+            text.append(out.trim())
+        }
+    }
+
+    companion object {
+        private val DATA_URL = Regex("data:image/[a-zA-Z+.-]+;base64,[A-Za-z0-9+/=\\s]+")
+        private val MD_IMAGE = Regex("!\\[[^\\]]*\\]\\(([^)\\s]+)\\)")
     }
 }

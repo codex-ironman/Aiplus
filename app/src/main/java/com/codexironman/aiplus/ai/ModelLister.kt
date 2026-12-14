@@ -19,6 +19,7 @@ object ModelLister {
         ProviderType.GEMINI -> gemini(p)
         ProviderType.ANTHROPIC -> anthropic(p)
         ProviderType.OPENROUTER -> openRouter(p)
+        ProviderType.POLLINATIONS -> pollinations(p)
         ProviderType.XAI -> merge(
             openAiLike(p),
             extra(p, "/image-generation-models", Caps(chat = false, imageOut = true)),
@@ -35,6 +36,25 @@ object ModelLister {
             val display = m.str("display_name") ?: id
             ModelInfo(p.id, id, display, CapDetect.detect(p.type, id))
         }.sortedBy { it.name.lowercase() }
+    }
+
+    /** Free image models; falls back to a fixed list if the list endpoint is down. */
+    suspend fun pollinations(p: Provider): List<ModelInfo> {
+        val names = try {
+            val arr = Http.getJson("https://image.pollinations.ai/models", emptyMap()).optJSONArray("data") ?: JSONArray()
+            (0 until arr.length()).mapNotNull { i ->
+                when (val v = arr.opt(i)) {
+                    is String -> v
+                    is JSONObject -> v.str("name") ?: v.str("id")
+                    else -> null
+                }
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+        return names.ifEmpty { listOf("flux", "turbo") }.distinct().map {
+            ModelInfo(p.id, it, it.replaceFirstChar { c -> c.uppercase() } + " (free)", Caps(chat = false, imageOut = true))
+        }
     }
 
     private suspend fun extra(p: Provider, path: String, caps: Caps): List<ModelInfo> = try {

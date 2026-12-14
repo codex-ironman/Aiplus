@@ -954,7 +954,7 @@ fun FileScreen(nav: NavController) {
                                 title = "📄 " + f.path.substringAfterLast('/'),
                             )
                             AppGraph.drafts[chat.id] = ("File `${f.path}` (repo ${repo.fullName}):\n```\n${gh.editorText.take(60000)}\n```\n\nSawal: ") to emptyList()
-                            nav.navigate("chat/${chat.id}")
+                            nav.openChat(chat.id)
                         })
                     }
                     if (!f.isNew) {

@@ -127,29 +127,36 @@ object Http {
     }
 }
 
-/** Reads a server-sent-events stream. Return false from [onEvent] to stop early. */
+/**
+ * Reads a streaming response. Each `data:` line is delivered as soon as it arrives
+ * (works even when a server forgets the blank line between events). Plain JSON lines
+ * (NDJSON) are delivered too. Return false from [onEvent] to stop early.
+ */
 suspend fun readSse(resp: Response, onEvent: suspend (event: String?, data: String) -> Boolean) {
     val source = resp.body?.source() ?: return
     var event: String? = null
-    val data = StringBuilder()
     while (true) {
         val line = source.readUtf8Line() ?: break
-        if (line.isEmpty()) {
-            if (data.isNotEmpty()) {
-                val go = onEvent(event, data.toString())
-                data.setLength(0)
-                event = null
-                if (!go) return
+        when {
+            line.isEmpty() -> event = null
+            line.startsWith(":") -> {}
+            line.startsWith("event:") -> event = line.substring(6).trim()
+            line.startsWith("data:") -> {
+                val d = line.substring(5).trim()
+                if (d.isNotEmpty() && !onEvent(event, d)) return
             }
-            continue
-        }
-        if (line.startsWith(":")) continue
-        if (line.startsWith("event:")) {
-            event = line.substring(6).trim()
-        } else if (line.startsWith("data:")) {
-            if (data.isNotEmpty()) data.append('\n')
-            data.append(line.substring(5).trimStart())
+            line.trimStart().startsWith("{") -> if (!onEvent(event, line.trim())) return
         }
     }
-    if (data.isNotEmpty()) onEvent(event, data.toString())
+}
+
+/** True when the body is an SSE stream, even if the server sent a wrong Content-Type. */
+fun looksLikeSse(resp: Response): Boolean {
+    if ((resp.header("Content-Type") ?: "").contains("event-stream")) return true
+    return try {
+        val first = resp.body?.source()?.peek()?.readUtf8Line()?.trim() ?: ""
+        first.startsWith("data:") || first.startsWith("event:") || first.startsWith(":")
+    } catch (e: Exception) {
+        false
+    }
 }

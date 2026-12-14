@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -24,6 +25,10 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.codexironman.aiplus.AppGraph
 import com.codexironman.aiplus.BuildConfig
+import com.codexironman.aiplus.ai.AiTasks
+import com.codexironman.aiplus.ai.Auth
+import com.codexironman.aiplus.ai.Friendly
+import com.codexironman.aiplus.ai.ModelDefaults
 import com.codexironman.aiplus.ai.PRESETS
 import com.codexironman.aiplus.ai.Preset
 import com.codexironman.aiplus.core.Http
@@ -32,7 +37,6 @@ import com.codexironman.aiplus.core.objects
 import com.codexironman.aiplus.core.str
 import com.codexironman.aiplus.core.toast
 import com.codexironman.aiplus.core.uid
-import com.codexironman.aiplus.data.Caps
 import com.codexironman.aiplus.data.Provider
 import com.codexironman.aiplus.data.ProviderType
 import com.codexironman.aiplus.data.VideoStyle
@@ -51,8 +55,8 @@ fun SettingsScreen(nav: NavController) {
     val ctx = LocalContext.current
     val uri = LocalUriHandler.current
     val scope = rememberCoroutineScope()
-    var addDialog by remember { mutableStateOf(false) }
-    var pick by remember { mutableStateOf<String?>(null) }
+    var addSheet by remember { mutableStateOf(false) }
+    var pick by remember { mutableStateOf<ModelKind?>(null) }
     var update by remember { mutableStateOf<UpdateInfo?>(null) }
     var checking by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf<String?>(null) }
@@ -70,40 +74,34 @@ fun SettingsScreen(nav: NavController) {
                     val apk = o.optJSONArray("assets").objects().firstOrNull { it.optString("name").endsWith(".apk") }
                     update = UpdateInfo(tag, o.optString("body"), apk?.str("browser_download_url"), o.optString("html_url"))
                 } else {
-                    toast(ctx, "Aap latest version par ho ✓ (${BuildConfig.VERSION_NAME})")
+                    toast(ctx, "Aap latest version par ho (${BuildConfig.VERSION_NAME})")
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                toast(ctx, e.message ?: "Update check failed")
+                toast(ctx, Friendly.explain(e).first)
             } finally {
                 checking = false
             }
         }
     }
 
-    ScreenScaffold(title = "Settings") { pad ->
+    ScreenScaffold(title = "Settings", onBack = { nav.popBackStack() }) { pad ->
         LazyColumn(Modifier.fillMaxSize(), contentPadding = pad) {
-            item { SectionHeader("🔑 AI providers / API keys") }
-            if (prov.providers.isEmpty()) {
-                item {
-                    Text(
-                        "Bahar se mila koi bhi AI token yahan add karo. Ek se zyada provider bhi rakh sakte ho.",
-                        Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-            }
+            item { SectionHeader("AI keys") }
             items(prov.providers, key = { it.id }) { p ->
-                val list = prov.models[p.id] ?: emptyList()
+                val n = prov.models[p.id]?.size ?: 0
                 ListItem(
                     headlineContent = { Text(p.name) },
                     supportingContent = {
                         Text(
-                            "${p.type.label} · " + (if (p.apiKey.isBlank()) "⚠️ key nahi" else "key …" + p.apiKey.takeLast(4)) +
-                                " · ${list.size} models" +
-                                (if (list.any { it.caps.imageOut }) " · 🎨" else "") +
-                                (if (list.any { it.caps.videoOut }) " · 🎬" else ""),
-                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            when {
+                                p.type == ProviderType.POLLINATIONS -> "Free · $n image models"
+                                p.apiKey.isBlank() && p.type != ProviderType.OPENAI_COMPAT -> "Key nahi daali"
+                                else -> "$n models"
+                            },
+                            color = if (p.apiKey.isBlank() && p.type != ProviderType.POLLINATIONS && p.type != ProviderType.OPENAI_COMPAT)
+                                MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     },
                     leadingContent = { Icon(Icons.Filled.VpnKey, null) },
@@ -112,22 +110,23 @@ fun SettingsScreen(nav: NavController) {
                 )
             }
             item {
-                OutlinedButton(onClick = { addDialog = true }, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                    Icon(Icons.Filled.Add, null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Provider / token add karo")
-                }
+                ListItem(
+                    headlineContent = { Text("Key / provider jodo") },
+                    supportingContent = { Text("Gemini, OpenAI, OpenRouter, Claude, Grok, koi bhi URL, ya free images") },
+                    leadingContent = { Icon(Icons.Filled.Add, null) },
+                    modifier = Modifier.clickable { addSheet = true },
+                )
             }
 
-            item { SectionHeader("🤖 Default models") }
-            item { DefaultModelRow("Chat (aur AI helpers)", st["chatModel"]) { pick = "chat" } }
-            item { DefaultModelRow("Image", st["imageModel"]) { pick = "image" } }
-            item { DefaultModelRow("Video", st["videoModel"]) { pick = "video" } }
+            item { SectionHeader("Default models") }
+            item { DefaultModelRow("Chat", "chat") { pick = ModelKind.CHAT } }
+            item { DefaultModelRow("Image", "image") { pick = ModelKind.IMAGE } }
+            item { DefaultModelRow("Video", "video") { pick = ModelKind.VIDEO } }
 
-            item { SectionHeader("🐙 GitHub") }
+            item { SectionHeader("GitHub") }
             item {
                 ListItem(
-                    headlineContent = { Text(if (gh.token.isBlank()) "Connected nahi" else "@${gh.login}") },
+                    headlineContent = { Text(if (gh.token.isBlank()) "Connect nahi hai" else "@${gh.login}") },
                     supportingContent = { Text("Repo, files, commit, push, release, Actions") },
                     leadingContent = { Icon(Icons.Filled.Code, null) },
                     trailingContent = {
@@ -137,10 +136,10 @@ fun SettingsScreen(nav: NavController) {
                 )
             }
 
-            item { SectionHeader("🎨 Theme") }
+            item { SectionHeader("Theme") }
             item {
                 Box(Modifier.padding(horizontal = 16.dp)) {
-                    ChoiceChips("App theme", listOf("system", "light", "dark"), st["theme"].ifBlank { "system" }, { st["theme"] = it }) {
+                    OptionRow(null, listOf("system", "light", "dark"), st["theme"].ifBlank { "system" }, { st["theme"] = it }) {
                         when (it) {
                             "light" -> "Light"
                             "dark" -> "Dark"
@@ -150,7 +149,7 @@ fun SettingsScreen(nav: NavController) {
                 }
             }
 
-            item { SectionHeader("🗂 Data") }
+            item { SectionHeader("Data") }
             item {
                 ListItem(
                     headlineContent = { Text("Saari chats delete karo") },
@@ -160,75 +159,76 @@ fun SettingsScreen(nav: NavController) {
             }
             item {
                 ListItem(
-                    headlineContent = { Text("Banayi gayi images/videos delete karo") },
-                    supportingContent = { Text("Gallery mein save ki hui files safe rahengi") },
+                    headlineContent = { Text("Banayi images/videos delete karo") },
+                    supportingContent = { Text("Phone gallery mein save ki hui files safe rahengi") },
                     leadingContent = { Icon(Icons.Filled.DeleteSweep, null) },
                     modifier = Modifier.clickable { confirmClear = "media" },
                 )
             }
 
-            item { SectionHeader("ℹ️ About") }
+            item { SectionHeader("About") }
             item {
                 ListItem(
-                    headlineContent = { Text("AI Plus v${BuildConfig.VERSION_NAME}") },
-                    supportingContent = { Text("Source: github.com/codex-ironman/Aiplus") },
+                    headlineContent = { Text("AI Plus ${BuildConfig.VERSION_NAME}") },
+                    supportingContent = { Text("github.com/codex-ironman/Aiplus") },
                     leadingContent = { Icon(Icons.Filled.Info, null) },
+                    trailingContent = {
+                        TextButton(onClick = { checkUpdate() }, enabled = !checking) { Text(if (checking) "…" else "Update check") }
+                    },
                     modifier = Modifier.clickable { uri.openUri(REPO_URL) },
                 )
             }
-            item {
-                Button(onClick = { checkUpdate() }, enabled = !checking, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                    Icon(Icons.Filled.SystemUpdate, null)
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (checking) "Check ho raha hai…" else "Update check karo")
-                }
-            }
-            item { Spacer(Modifier.height(40.dp)) }
+            item { Spacer(Modifier.height(32.dp)) }
         }
     }
 
-    if (addDialog) {
-        AddProviderDialog(onDismiss = { addDialog = false }) { preset ->
-            addDialog = false
-            val p = Provider(uid(), preset.name, preset.type, preset.baseUrl, "", preset.videoStyle)
-            prov.upsert(p)
-            nav.navigate("provider/${p.id}")
+    if (addSheet) {
+        PresetSheet(onDismiss = { addSheet = false }) { preset ->
+            addSheet = false
+            if (preset.type == ProviderType.POLLINATIONS) {
+                AppGraph.useFreeImages()
+                toast(ctx, "Free images jud gaye")
+            } else {
+                val p = Provider(uid(), preset.name, preset.type, preset.baseUrl, "", preset.videoStyle)
+                prov.upsert(p)
+                nav.navigate("provider/${p.id}")
+            }
         }
     }
     pick?.let { kind ->
-        val filter: (Caps) -> Boolean = when (kind) {
-            "image" -> { c -> c.imageOut }
-            "video" -> { c -> c.videoOut }
-            else -> { c -> c.chat }
+        val settingKey = when (kind) {
+            ModelKind.CHAT -> "chat"
+            ModelKind.IMAGE -> "image"
+            ModelKind.VIDEO -> "video"
         }
-        ModelPickerDialog(
-            title = "Default $kind model",
-            filter = filter,
+        ModelSheet(
+            kind = kind,
+            currentKey = AppGraph.resolveModelKey(settingKey),
             onDismiss = { pick = null },
             onPick = {
-                st[kind + "Model"] = it.key
+                st[settingKey + "Model"] = it.key
                 pick = null
             },
-            onOpenSettings = { pick = null },
+            onManageKeys = { pick = null },
         )
     }
     update?.let { u ->
         AlertDialog(
             onDismissRequest = { update = null },
-            title = { Text("Naya version ${u.tag} 🎉") },
+            title = { Text("Naya version ${u.tag}") },
             text = { Text(u.notes.take(1500).ifBlank { "Naya update available hai." }, Modifier.verticalScroll(rememberScrollState())) },
             confirmButton = {
                 TextButton(onClick = {
                     uri.openUri(u.apkUrl ?: u.pageUrl)
                     update = null
-                }) { Text(if (u.apkUrl != null) "APK download" else "Open") }
+                }) { Text(if (u.apkUrl != null) "APK download" else "Kholo") }
             },
             dismissButton = { TextButton(onClick = { update = null }) { Text("Baad mein") } },
         )
     }
     confirmClear?.let { what ->
         ConfirmDialog(
-            if (what == "chats") "Saari chats delete?" else "Saari generated files delete?",
+            if (what == "chats") "Saari chats delete?" else "Saari banayi files delete?",
             "Ye wapas nahi aayengi.",
             onDismiss = { confirmClear = null },
         ) {
@@ -239,35 +239,32 @@ fun SettingsScreen(nav: NavController) {
 }
 
 @Composable
-private fun DefaultModelRow(label: String, key: String, onClick: () -> Unit) {
-    val m = AppGraph.providers.model(key)
+private fun DefaultModelRow(label: String, kind: String, onClick: () -> Unit) {
+    val m = AppGraph.providers.model(AppGraph.resolveModelKey(kind))
     ListItem(
         headlineContent = { Text(label) },
-        supportingContent = { Text(m?.name ?: "Chuna nahi gaya", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        supportingContent = { Text(m?.name ?: "Koi nahi", maxLines = 1, overflow = TextOverflow.Ellipsis) },
         leadingContent = { Icon(Icons.Filled.SmartToy, null) },
-        trailingContent = { if (m != null) CapIcons(m.caps) },
+        trailingContent = { Icon(Icons.Filled.ChevronRight, null) },
         modifier = Modifier.clickable(onClick = onClick),
     )
 }
 
 @Composable
-private fun AddProviderDialog(onDismiss: () -> Unit, onPick: (Preset) -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Provider chuno") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                PRESETS.forEach { p ->
-                    ListItem(
-                        headlineContent = { Text(p.name) },
-                        supportingContent = { Text(p.note) },
-                        modifier = Modifier.clickable { onPick(p) },
-                    )
-                }
+private fun PresetSheet(onDismiss: () -> Unit, onPick: (Preset) -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Text("Kaunsi key jodni hai?", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 16.dp))
+        LazyColumn(Modifier.heightIn(max = 520.dp)) {
+            items(PRESETS) { p ->
+                ListItem(
+                    headlineContent = { Text(p.name) },
+                    supportingContent = { Text(p.note) },
+                    modifier = Modifier.clickable { onPick(p) },
+                )
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
-    )
+        }
+        Spacer(Modifier.height(16.dp))
+    }
 }
 
 @Composable
@@ -286,15 +283,18 @@ fun ProviderEditScreen(id: String, nav: NavController) {
     var headers by remember(id) { mutableStateOf(p0.extraHeaders) }
     var vstyle by remember(id) { mutableStateOf(p0.videoStyle) }
     var showKey by remember { mutableStateOf(false) }
+    var advanced by remember { mutableStateOf(p0.type == ProviderType.OPENAI_COMPAT) }
     var busy by remember { mutableStateOf(false) }
-    var result by remember { mutableStateOf<String?>(null) }
-    var ok by remember { mutableStateOf(true) }
+    var okMsg by remember { mutableStateOf<String?>(null) }
+    var errMsg by remember { mutableStateOf<String?>(null) }
+    var errDetail by remember { mutableStateOf<String?>(null) }
     var confirmDel by remember { mutableStateOf(false) }
     val preset = PRESETS.firstOrNull { it.baseUrl == p0.baseUrl } ?: PRESETS.firstOrNull { it.type == p0.type }
+    val needsKey = p0.type != ProviderType.POLLINATIONS
 
     fun current(): Provider = p0.copy(
         name = name.trim().ifBlank { p0.type.label },
-        baseUrl = base.trim().trimEnd('/'),
+        baseUrl = Auth.normalizeBase(p0.type, base),
         apiKey = key.replace(Regex("\\s"), ""),
         extraHeaders = headers.trim(),
         videoStyle = vstyle,
@@ -303,18 +303,37 @@ fun ProviderEditScreen(id: String, nav: NavController) {
     fun saveAndTest() {
         val p = current()
         prov.upsert(p)
+        base = p.baseUrl
         scope.launch {
             busy = true
-            result = null
+            okMsg = null
+            errMsg = null
+            errDetail = null
             try {
                 val n = prov.refresh(p)
-                ok = true
-                result = "✓ Connected — $n models mile"
+                val chatModel = ModelDefaults.chat(prov.models[p.id] ?: emptyList())
+                if (chatModel != null && chatModel.caps.chat) {
+                    try {
+                        AiTasks.complete("", "Reply with just: OK", modelKey = chatModel.key)
+                        okMsg = "Sab theek! $n models mile. Chat test pass (${chatModel.name})."
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val (f, raw) = Friendly.explain(e)
+                        okMsg = "$n models mile, lekin chat test fail (${chatModel.name}):"
+                        errMsg = f
+                        errDetail = raw
+                    }
+                } else {
+                    okMsg = "Jud gaya. $n models mile."
+                }
+                AppGraph.ensureDefaults()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                ok = false
-                result = e.message ?: e.toString()
+                val (f, raw) = Friendly.explain(e)
+                errMsg = f
+                errDetail = raw
             } finally {
                 busy = false
             }
@@ -333,62 +352,83 @@ fun ProviderEditScreen(id: String, nav: NavController) {
             prov.upsert(current())
             nav.popBackStack()
         },
-        actions = { IconButton(onClick = { confirmDel = true }) { Icon(Icons.Filled.Delete, "Delete") } },
+        actions = { IconButton(onClick = { confirmDel = true }) { Icon(Icons.Filled.DeleteOutline, "Delete") } },
     ) { pad ->
         ScrollColumn(pad) {
-            OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Naam") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = base, onValueChange = { base = it }, label = { Text("Base URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(
-                value = key, onValueChange = { key = it }, singleLine = true,
-                label = { Text("API key / token") },
-                visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { showKey = !showKey }) {
-                        Icon(if (showKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, "Show")
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            val keyUrl = preset?.keyUrl ?: ""
-            if (keyUrl.isNotBlank()) TextButton(onClick = { uri.openUri(keyUrl) }) { Text("API key kahan milegi? →") }
-            if (p0.type == ProviderType.OPENAI_COMPAT) {
-                Text("Video API style (agar ye provider video banata hai)", style = MaterialTheme.typography.labelMedium)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    VideoStyle.entries.forEach { s ->
-                        FilterChip(selected = vstyle == s, onClick = { vstyle = s }, label = { Text(s.label) })
-                    }
+            if (needsKey) {
+                OutlinedTextField(
+                    value = key, onValueChange = { key = it }, singleLine = true,
+                    label = { Text("API key") },
+                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showKey = !showKey }) {
+                            Icon(if (showKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, "Dikhao")
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val keyUrl = preset?.keyUrl ?: ""
+                if (keyUrl.isNotBlank()) TextButton(onClick = { uri.openUri(keyUrl) }) { Text("Key kahan milegi? →") }
+            } else {
+                InfoBox("Is provider ko key nahi chahiye. Free hai, thoda dheere chalta hai (1 image / 15 sec).")
+            }
+            if (p0.type == ProviderType.GEMINI) {
+                InfoBox(
+                    "Gemini free key par: Flash / Flash-Lite chat chalte hain. Pro, image (Nano Banana) aur video (Veo) " +
+                        "ke liye AI Studio mein billing on karni padti hai. Free image ke liye 'Free images' jodo."
+                )
+            }
+            Button(onClick = { saveAndTest() }, enabled = !busy, modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(14.dp)) {
+                if (busy) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Check ho raha hai…")
+                } else {
+                    Text("Save & check karo")
                 }
             }
-            OutlinedTextField(
-                value = headers, onValueChange = { headers = it },
-                label = { Text("Extra headers (optional) — har line: Name: value") },
-                minLines = 2, modifier = Modifier.fillMaxWidth(),
-            )
-            Button(onClick = { saveAndTest() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                else Icon(Icons.Filled.Sync, null)
-                Spacer(Modifier.width(8.dp))
-                Text(if (busy) "Check ho raha hai…" else "Save & models laao")
+            okMsg?.let {
+                Surface(color = MaterialTheme.colorScheme.tertiaryContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    Text(it, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onTertiaryContainer)
+                }
             }
-            result?.let { if (ok) InfoBox(it) else ErrorBox(it) }
+            errMsg?.let { ErrorCard(it, errDetail) }
+
+            TextButton(onClick = { advanced = !advanced }) { Text(if (advanced) "Advanced chhupao" else "Advanced (naam, URL…)") }
+            if (advanced) {
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Naam") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    value = base, onValueChange = { base = it }, label = { Text("Base URL") }, singleLine = true,
+                    supportingText = { if (p0.type == ProviderType.OPENAI_COMPAT) Text("Jaise https://api.example.com/v1") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (p0.type == ProviderType.OPENAI_COMPAT) {
+                    Text("Video API (agar ye provider video banata hai)", style = MaterialTheme.typography.labelMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        VideoStyle.entries.forEach { s ->
+                            FilterChip(selected = vstyle == s, onClick = { vstyle = s }, label = { Text(s.label) })
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = headers, onValueChange = { headers = it },
+                    label = { Text("Extra headers (har line: Name: value)") },
+                    minLines = 2, modifier = Modifier.fillMaxWidth(),
+                )
+            }
 
             val models = prov.models[p0.id] ?: emptyList()
             if (models.isNotEmpty()) {
-                Text("Models (${models.size})", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "💬 ${models.count { it.caps.chat }}   👁 ${models.count { it.caps.vision }}   " +
-                        "🎨 ${models.count { it.caps.imageOut }}   🎬 ${models.count { it.caps.videoOut }}",
-                    style = MaterialTheme.typography.bodySmall,
+                    "${models.size} models · chat ${models.count { it.caps.chat }} · image ${models.count { it.caps.imageOut }} · video ${models.count { it.caps.videoOut }}",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                models.take(60).forEach { m ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(m.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                        CapIcons(m.caps, 14.dp)
-                    }
-                }
-                if (models.size > 60) Text("… aur ${models.size - 60}", style = MaterialTheme.typography.bodySmall)
             }
-            InfoBox("Key phone mein encrypted save hoti hai aur sirf isi provider ko bheji jaati hai.")
+            Text(
+                "Key phone mein encrypted rehti hai aur sirf isi provider ko bheji jaati hai.",
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 

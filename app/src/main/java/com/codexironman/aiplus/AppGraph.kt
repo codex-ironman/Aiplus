@@ -10,13 +10,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.codexironman.aiplus.ai.ChatEngine
 import com.codexironman.aiplus.ai.ImageStudioState
+import com.codexironman.aiplus.ai.ModelDefaults
+import com.codexironman.aiplus.ai.ModelLister
 import com.codexironman.aiplus.ai.VideoJobManager
 import com.codexironman.aiplus.ai.VideoStudioState
 import com.codexironman.aiplus.core.Media
 import com.codexironman.aiplus.core.SecureStore
+import com.codexironman.aiplus.core.uid
+import com.codexironman.aiplus.data.Caps
 import com.codexironman.aiplus.data.ChatRepo
 import com.codexironman.aiplus.data.MediaRepo
+import com.codexironman.aiplus.data.ModelInfo
+import com.codexironman.aiplus.data.Provider
 import com.codexironman.aiplus.data.ProviderRepo
+import com.codexironman.aiplus.data.ProviderType
 import com.codexironman.aiplus.data.SettingsRepo
 import com.codexironman.aiplus.github.GitHubState
 import io.noties.markwon.AbstractMarkwonPlugin
@@ -71,6 +78,9 @@ object AppGraph {
     /** Route the UI should open next (set from outside Compose). */
     var navRequest by mutableStateOf<String?>(null)
 
+    /** Chat the main screen should show next. */
+    var openChatId by mutableStateOf<String?>(null)
+
     private var markwonInst: Markwon? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -80,7 +90,7 @@ object AppGraph {
         secure = SecureStore()
         settings = SettingsRepo(a)
         providers = ProviderRepo(a, secure)
-        chats = ChatRepo(a) { settings["chatModel"] }
+        chats = ChatRepo(a) { resolveModelKey("chat") }
         media = MediaRepo(a)
         videos = VideoJobManager(a, scope)
         engine = ChatEngine(scope)
@@ -93,10 +103,64 @@ object AppGraph {
     fun receiveShare(text: String, uris: List<Uri>) {
         scope.launch {
             val imgs = withContext(Dispatchers.IO) { uris.mapNotNull { Media.importImage(app, it)?.absolutePath } }
-            val chat = chats.create()
+            val chat = chats.create(modelKey = resolveModelKey("chat"))
             drafts[chat.id] = text to imgs
-            navRequest = "chat/${chat.id}"
+            openChatId = chat.id
+            navRequest = "main"
         }
+    }
+
+    private fun fits(kind: String, c: Caps): Boolean = when (kind) {
+        "image" -> c.imageOut
+        "video" -> c.videoOut
+        else -> c.chat
+    }
+
+    /** Saved default model for "chat" / "image" / "video", or the best available one. Never writes state. */
+    fun resolveModelKey(kind: String): String {
+        val saved = settings[kind + "Model"]
+        if (saved.isNotBlank() && providers.get(saved.substringBefore('|')) != null) {
+            val m = providers.model(saved)
+            if (m != null && fits(kind, m.caps)) return saved
+        }
+        val all = providers.allModels()
+        val rec: ModelInfo? = when (kind) {
+            "image" -> ModelDefaults.image(all)
+            "video" -> ModelDefaults.video(all)
+            else -> ModelDefaults.chat(all)
+        }
+        return rec?.key ?: ""
+    }
+
+    /** Stores sensible defaults after keys/models change (only where nothing valid is set). */
+    fun ensureDefaults() {
+        for (kind in listOf("chat", "image", "video")) {
+            val key = resolveModelKey(kind)
+            if (key.isNotBlank() && settings[kind + "Model"] != key) settings[kind + "Model"] = key
+        }
+    }
+
+    /** Adds the free Pollinations image provider (no key) and makes it the image default. */
+    fun useFreeImages(): String {
+        val existing = providers.providers.firstOrNull { it.type == ProviderType.POLLINATIONS }
+        val p = existing ?: Provider(uid(), "Free images", ProviderType.POLLINATIONS, "https://image.pollinations.ai").also {
+            providers.upsert(it)
+        }
+        if (providers.models[p.id].isNullOrEmpty()) {
+            providers.setModels(
+                p.id,
+                listOf(ModelInfo(p.id, "flux", "Flux (free)", Caps(chat = false, imageOut = true))),
+            )
+            scope.launch {
+                try {
+                    providers.setModels(p.id, ModelLister.pollinations(p))
+                } catch (e: Exception) {
+                }
+            }
+        }
+        val key = "${p.id}|flux"
+        settings["imageModel"] = key
+        return key
     }
 
     fun markwon(ctx: Context): Markwon {

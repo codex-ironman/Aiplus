@@ -1,7 +1,7 @@
 package com.codexironman.aiplus.ai
 
-import android.util.Base64
 import com.codexironman.aiplus.core.ApiException
+import com.codexironman.aiplus.core.B64
 import com.codexironman.aiplus.core.CallRef
 import com.codexironman.aiplus.core.Http
 import com.codexironman.aiplus.core.Media
@@ -14,7 +14,9 @@ import com.codexironman.aiplus.data.ModelInfo
 import com.codexironman.aiplus.data.Provider
 import com.codexironman.aiplus.data.ProviderType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.asRequestBody
@@ -35,20 +37,27 @@ data class ImageResult(val images: List<Pair<String, ByteArray>>, val text: Stri
 
 /** Text-to-image and image editing for every provider type. */
 object ImageClient {
+    private val MD_IMAGE = Regex("!\\[[^\\]]*\\]\\(([^)\\s]+)\\)")
 
     suspend fun generate(p: Provider, m: ModelInfo, ip: ImageParams, ref: CallRef): ImageResult =
         withContext(Dispatchers.IO) {
             when (p.type) {
                 ProviderType.GEMINI -> if (m.id.startsWith("imagen")) imagen(p, m, ip, ref) else gemini(p, m, ip, ref)
+                ProviderType.POLLINATIONS -> pollinations(p, m, ip)
                 ProviderType.OPENROUTER -> try {
                     openRouterImages(p, m, ip, ref)
                 } catch (e: ApiException) {
-                    if (e.code == 404 || e.code == 405 || e.code == 400) openRouterChat(p, m, ip, ref) else throw e
+                    if (e.code == 404 || e.code == 405 || e.code == 400) chatImage(p, m, ip, ref) else throw e
                 }
                 ProviderType.XAI -> xai(p, m, ip, ref)
-                ProviderType.ANTHROPIC -> throw ApiException(400, "Claude images nahi banata. Koi image model chuno (🎨 wala).")
-                ProviderType.OPENAI, ProviderType.OPENAI_COMPAT ->
+                ProviderType.ANTHROPIC -> throw ApiException(400, "Claude images nahi banata. Koi image model chuno.")
+                ProviderType.OPENAI -> if (ip.inputs.isEmpty()) openAiGenerate(p, m, ip, ref) else openAiEdit(p, m, ip, ref)
+                ProviderType.OPENAI_COMPAT -> try {
                     if (ip.inputs.isEmpty()) openAiGenerate(p, m, ip, ref) else openAiEdit(p, m, ip, ref)
+                } catch (e: ApiException) {
+                    // Many gateways only offer image models through /chat/completions.
+                    if (e.code in listOf(400, 404, 405, 415, 422, 500)) chatImage(p, m, ip, ref) else throw e
+                }
             }
         }
 
@@ -61,20 +70,21 @@ object ImageClient {
         for (item in o.optJSONArray("data").objects()) {
             val b64 = item.str("b64_json") ?: item.str("b64")
             if (b64 != null) {
-                val bytes = Base64.decode(b64, Base64.DEFAULT)
-                out.add((item.str("media_type") ?: item.str("mime_type") ?: Media.sniffMime(bytes)) to bytes)
+                val bytes = B64.decode(b64)
+                if (bytes.isNotEmpty()) out.add((item.str("media_type") ?: item.str("mime_type") ?: Media.sniffMime(bytes)) to bytes)
                 continue
             }
             val url = item.str("url") ?: continue
-            val d = Media.decodeDataUrl(url)
-            if (d != null) {
-                out.add(d)
-            } else {
-                val bytes = Http.bytes(url, emptyMap())
-                out.add(Media.sniffMime(bytes) to bytes)
-            }
+            fetchImage(url)?.let { out.add(it) }
         }
         return out
+    }
+
+    private suspend fun fetchImage(url: String): Pair<String, ByteArray>? {
+        Media.decodeDataUrl(url)?.let { return it }
+        if (!url.startsWith("http")) return null
+        val bytes = Http.bytes(url, emptyMap())
+        return if (Media.isImage(bytes)) Media.sniffMime(bytes) to bytes else null
     }
 
     private fun openAiSize(model: String, aspect: String): String? {
@@ -91,12 +101,12 @@ object ImageClient {
     private suspend fun openAiGenerate(p: Provider, m: ModelInfo, ip: ImageParams, ref: CallRef): ImageResult {
         val isDalle = m.id.contains("dall-e")
         val body = jobj("model" to m.id, "prompt" to ip.prompt, "n" to (if (m.id.contains("dall-e-3")) 1 else ip.count))
-        if (p.type == ProviderType.OPENAI) openAiSize(m.id, ip.aspect)?.let { body.put("size", it) }
-        else if (ip.aspect != "auto") openAiSize(m.id, ip.aspect)?.let { body.put("size", it) }
+        if (p.type == ProviderType.OPENAI || ip.aspect != "auto") openAiSize(m.id, ip.aspect)?.let { body.put("size", it) }
         if (isDalle) body.put("response_format", "b64_json")
         if (ip.quality != "auto" && m.id.contains("gpt-image")) body.put("quality", ip.quality)
-        val o = postJson(p, Auth.url(p, "/images/generations"), body, ref)
-        return ImageResult(parseData(o))
+        val imgs = parseData(postJson(p, Auth.url(p, "/images/generations"), body, ref))
+        if (imgs.isEmpty()) throw ApiException(500, "No image in /images/generations answer")
+        return ImageResult(imgs)
     }
 
     private suspend fun openAiEdit(p: Provider, m: ModelInfo, ip: ImageParams, ref: CallRef): ImageResult {
@@ -107,22 +117,21 @@ object ImageClient {
             .addFormDataPart("n", ip.count.toString())
         if (ip.aspect != "auto") openAiSize(m.id, ip.aspect)?.let { mb.addFormDataPart("size", it) }
         if (ip.quality != "auto" && multi) mb.addFormDataPart("quality", ip.quality)
-        val files = if (multi) ip.inputs else ip.inputs.take(1)
-        for (path in files) {
+        for (path in if (multi) ip.inputs else ip.inputs.take(1)) {
             val f = File(path)
             mb.addFormDataPart(if (multi) "image[]" else "image", f.name, f.asRequestBody(Media.mimeOf(path).toMediaType()))
         }
         val req = Http.request(Auth.url(p, "/images/edits"), Auth.headers(p)).post(mb.build()).build()
-        return ImageResult(parseData(Http.json(req, ref)))
+        val imgs = parseData(Http.json(req, ref))
+        if (imgs.isEmpty()) throw ApiException(500, "No image in /images/edits answer")
+        return ImageResult(imgs)
     }
 
     private suspend fun xai(p: Provider, m: ModelInfo, ip: ImageParams, ref: CallRef): ImageResult {
         val body = jobj("model" to m.id, "prompt" to ip.prompt, "n" to ip.count, "response_format" to "b64_json")
         if (ip.aspect != "auto") body.put("aspect_ratio", ip.aspect)
         val path = if (ip.inputs.isEmpty()) "/images/generations" else "/images/edits"
-        if (ip.inputs.isNotEmpty()) {
-            body.put("image", jobj("type" to "image_url", "url" to Media.dataUrl(ip.inputs.first())))
-        }
+        if (ip.inputs.isNotEmpty()) body.put("image", jobj("type" to "image_url", "url" to Media.dataUrl(ip.inputs.first())))
         val o = try {
             postJson(p, Auth.url(p, path), body, ref)
         } catch (e: ApiException) {
@@ -140,13 +149,13 @@ object ImageClient {
         if (ip.inputs.isNotEmpty()) {
             body.put("input_references", jarr(ip.inputs.map { jobj("type" to "image_url", "image_url" to jobj("url" to Media.dataUrl(it))) }))
         }
-        val o = postJson(p, Auth.url(p, "/images"), body, ref)
-        val imgs = parseData(o)
+        val imgs = parseData(postJson(p, Auth.url(p, "/images"), body, ref))
         if (imgs.isEmpty()) throw ApiException(404, "No images from /images")
         return ImageResult(imgs)
     }
 
-    private suspend fun openRouterChat(p: Provider, m: ModelInfo, ip: ImageParams, ref: CallRef): ImageResult {
+    /** Image models used through /chat/completions (OpenRouter + most gateways). */
+    private suspend fun chatImage(p: Provider, m: ModelInfo, ip: ImageParams, ref: CallRef): ImageResult {
         val content = JSONArray()
         content.put(jobj("type" to "text", "text" to ip.prompt))
         for (img in ip.inputs) content.put(jobj("type" to "image_url", "image_url" to jobj("url" to Media.dataUrl(img))))
@@ -160,14 +169,47 @@ object ImageClient {
         val msg = o.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
         val out = ArrayList<Pair<String, ByteArray>>()
         for (im in msg?.optJSONArray("images").objects()) {
-            val url = im.optJSONObject("image_url")?.str("url") ?: continue
-            val d = Media.decodeDataUrl(url)
-            if (d != null) out.add(d) else if (url.startsWith("http")) {
-                val b = Http.bytes(url, emptyMap())
-                out.add(Media.sniffMime(b) to b)
-            }
+            val url = im.optJSONObject("image_url")?.str("url") ?: im.str("url") ?: continue
+            fetchImage(url)?.let { out.add(it) }
         }
-        return ImageResult(out, msg?.str("content") ?: "")
+        var text = msg?.str("content") ?: ""
+        // Some gateways put the picture in the text as ![image](data:... or https://...)
+        for (match in MD_IMAGE.findAll(text)) fetchImage(match.groupValues[1])?.let { out.add(it) }
+        text = text.replace(MD_IMAGE, "").trim()
+        if (out.isEmpty()) throw ApiException(500, text.ifBlank { "Model ne image nahi bheji" })
+        return ImageResult(out, text)
+    }
+
+    /** Free Pollinations image API (no key; ~1 request / 15 s). */
+    private suspend fun pollinations(p: Provider, m: ModelInfo, ip: ImageParams): ImageResult {
+        val (w, h) = when (ip.aspect) {
+            "16:9" -> 1344 to 768
+            "9:16" -> 768 to 1344
+            "4:3" -> 1152 to 864
+            "3:4" -> 864 to 1152
+            else -> 1024 to 1024
+        }
+        val out = ArrayList<Pair<String, ByteArray>>()
+        val n = ip.count.coerceIn(1, 4)
+        for (i in 0 until n) {
+            if (i > 0) delay(16_000)
+            val builder = if (p.apiKey.isBlank()) {
+                "https://image.pollinations.ai".toHttpUrl().newBuilder().addPathSegment("prompt").addPathSegment(ip.prompt)
+            } else {
+                "https://gen.pollinations.ai".toHttpUrl().newBuilder().addPathSegment("image").addPathSegment(ip.prompt)
+            }
+            val url = builder
+                .addQueryParameter("width", "$w")
+                .addQueryParameter("height", "$h")
+                .addQueryParameter("model", m.id)
+                .addQueryParameter("seed", (1..999_999).random().toString())
+                .addQueryParameter("nologo", "true")
+                .build()
+            val bytes = Http.bytes(url.toString(), Auth.headers(p))
+            if (!Media.isImage(bytes)) throw ApiException(500, "Image nahi aayi: " + String(bytes).take(200))
+            out.add(Media.sniffMime(bytes) to bytes)
+        }
+        return ImageResult(out)
     }
 
     private fun geminiOnce(p: Provider, m: ModelInfo, ip: ImageParams, ref: CallRef): ImageResult {
@@ -185,7 +227,7 @@ object ImageClient {
         for (part in cand?.optJSONObject("content")?.optJSONArray("parts").objects()) {
             val inline = part.optJSONObject("inlineData") ?: part.optJSONObject("inline_data")
             if (inline != null) {
-                val bytes = Base64.decode(inline.str("data") ?: "", Base64.DEFAULT)
+                val bytes = B64.decode(inline.str("data") ?: "")
                 if (bytes.isNotEmpty()) out.add((inline.str("mimeType") ?: inline.str("mime_type") ?: Media.sniffMime(bytes)) to bytes)
             } else if (!part.optBoolean("thought", false)) {
                 part.str("text")?.let { text.append(it) }
@@ -215,7 +257,7 @@ object ImageClient {
         val o = postJson(p, Auth.url(p, "/models/${m.id}:predict"), body, ref)
         val out = o.optJSONArray("predictions").objects().mapNotNull { pr ->
             val b = pr.str("bytesBase64Encoded") ?: return@mapNotNull null
-            val bytes = Base64.decode(b, Base64.DEFAULT)
+            val bytes = B64.decode(b)
             (pr.str("mimeType") ?: Media.sniffMime(bytes)) to bytes
         }
         return ImageResult(out)

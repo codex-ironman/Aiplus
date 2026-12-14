@@ -10,7 +10,6 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.provider.MediaStore
 import android.provider.OpenableColumns
-import android.util.Base64
 import androidx.core.content.FileProvider
 import java.io.File
 
@@ -115,7 +114,15 @@ object Media {
         else -> "image/png"
     }
 
-    fun b64(path: String): String = Base64.encodeToString(File(path).readBytes(), Base64.NO_WRAP)
+    fun isImage(b: ByteArray): Boolean =
+        b.size > 12 && (
+            (b[0] == 0x89.toByte() && b[1] == 'P'.code.toByte()) ||
+                (b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte()) ||
+                (String(b, 0, 4) == "RIFF" && String(b, 8, 4) == "WEBP") ||
+                String(b, 0, 3) == "GIF"
+            )
+
+    fun b64(path: String): String = B64.encode(File(path).readBytes())
 
     fun dataUrl(path: String): String = "data:${mimeOf(path)};base64,${b64(path)}"
 
@@ -124,11 +131,8 @@ object Media {
         val comma = url.indexOf(',')
         if (comma < 0) return null
         val mime = url.substring(5, comma).substringBefore(';').ifBlank { "image/png" }
-        return try {
-            mime to Base64.decode(url.substring(comma + 1), Base64.DEFAULT)
-        } catch (e: Exception) {
-            null
-        }
+        val bytes = B64.decode(url.substring(comma + 1))
+        return if (bytes.isEmpty()) null else mime to bytes
     }
 
     fun uriFor(ctx: Context, file: File): Uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", file)

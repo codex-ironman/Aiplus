@@ -3,6 +3,7 @@ package com.codexironman.aiplus.ai
 import com.codexironman.aiplus.data.Provider
 import com.codexironman.aiplus.data.ProviderType
 import com.codexironman.aiplus.data.VideoStyle
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 data class Preset(
     val type: ProviderType,
@@ -16,6 +17,7 @@ data class Preset(
 val PRESETS = listOf(
     Preset(ProviderType.OPENAI, "OpenAI", "https://api.openai.com/v1", "https://platform.openai.com/api-keys", "GPT chat, vision, GPT Image"),
     Preset(ProviderType.GEMINI, "Google Gemini", "https://generativelanguage.googleapis.com/v1beta", "https://aistudio.google.com/apikey", "Gemini chat, Nano Banana images, Veo video"),
+    Preset(ProviderType.POLLINATIONS, "Free images (Pollinations)", "https://image.pollinations.ai", "", "Bina key ke free image banao"),
     Preset(ProviderType.ANTHROPIC, "Anthropic Claude", "https://api.anthropic.com/v1", "https://console.anthropic.com/settings/keys", "Claude chat + vision"),
     Preset(ProviderType.OPENROUTER, "OpenRouter", "https://openrouter.ai/api/v1", "https://openrouter.ai/keys", "Saare models ek key se: chat, image, video"),
     Preset(ProviderType.XAI, "xAI Grok", "https://api.x.ai/v1", "https://console.x.ai", "Grok chat, Grok Imagine image + video"),
@@ -52,4 +54,17 @@ object Auth {
     }
 
     fun url(p: Provider, path: String): String = p.baseUrl.trim().trimEnd('/') + path
+
+    /** Cleans a pasted base URL: adds https://, drops /chat/completions, adds /v1 to bare hosts. */
+    fun normalizeBase(type: ProviderType, url: String): String {
+        var u = url.trim().trimEnd('/')
+        if (u.isEmpty()) return u
+        if (!u.startsWith("http://") && !u.startsWith("https://")) u = "https://$u"
+        u = u.removeSuffix("/chat/completions").removeSuffix("/completions").trimEnd('/')
+        if (type == ProviderType.OPENAI_COMPAT) {
+            val path = u.toHttpUrlOrNull()?.encodedPath ?: "/"
+            if (path == "/" || path.isEmpty()) u += "/v1"
+        }
+        return u
+    }
 }

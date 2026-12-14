@@ -9,15 +9,21 @@ import androidx.compose.runtime.setValue
 import com.codexironman.aiplus.AppGraph
 import com.codexironman.aiplus.core.CallRef
 import com.codexironman.aiplus.core.stripFence
+import com.codexironman.aiplus.data.ProviderType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/** One-shot AI helpers (prompt improve, AI file edit, commit message, release notes...). */
+/** One-shot AI helpers (prompt improve, AI file edit, commit message, release notes, key test...). */
 object AiTasks {
-    suspend fun complete(system: String, user: String, images: List<String> = emptyList(), modelKey: String = AppGraph.settings["chatModel"]): String {
+    suspend fun complete(
+        system: String,
+        user: String,
+        images: List<String> = emptyList(),
+        modelKey: String = AppGraph.resolveModelKey("chat"),
+    ): String {
         val m = AppGraph.providers.model(modelKey)
-            ?: throw IllegalStateException("Settings → Default models mein Chat model chuno")
+            ?: throw IllegalStateException("Pehle Settings mein API key jodo / chat model chuno")
         val p = AppGraph.providers.get(m.providerId) ?: throw IllegalStateException("Provider nahi mila")
         val sb = StringBuilder()
         ChatClient.stream(p, m, system, listOf(Turn("user", user, images)), ChatOptions(), CallRef()) { ev ->
@@ -45,23 +51,27 @@ class ImageStudioState {
     var busy by mutableStateOf(false)
     var enhancing by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
+    var errorDetail by mutableStateOf<String?>(null)
+    var suggestFree by mutableStateOf(false)
     var info by mutableStateOf<String?>(null)
     var startedAt by mutableLongStateOf(0L)
-    val lastResults = mutableStateListOf<String>()
     private var job: Job? = null
     private var ref: CallRef? = null
 
     fun generate(modelKey: String) {
         error = null
+        errorDetail = null
+        suggestFree = false
         info = null
         val m = AppGraph.providers.model(modelKey)
         if (m == null) {
-            error = "Pehle image model chuno"
+            error = "Pehle image model chuno (upar), ya free images use karo."
+            suggestFree = true
             return
         }
         val p = AppGraph.providers.get(m.providerId) ?: return
         if (prompt.isBlank()) {
-            error = "Prompt likho"
+            error = "Kya banana hai, wo likho."
             return
         }
         busy = true
@@ -72,14 +82,22 @@ class ImageStudioState {
         job = AppGraph.scope.launch {
             try {
                 val res = ImageClient.generate(p, m, params, r)
-                lastResults.clear()
-                for ((mime, bytes) in res.images) lastResults.add(AppGraph.media.addImage(bytes, mime, params.prompt, m.name).path)
-                if (res.images.isEmpty()) error = res.text.ifBlank { "Koi image nahi aayi" }
-                else if (res.text.isNotBlank()) info = res.text.take(500)
+                for ((mime, bytes) in res.images) AppGraph.media.addImage(bytes, mime, params.prompt, m.name)
+                if (res.images.isEmpty()) {
+                    error = Friendly.text(res.text).takeIf { res.text.isNotBlank() && it != "Kuch gadbad hui. Details dekho." }
+                        ?: "Model ne image nahi banayi."
+                    errorDetail = res.text.ifBlank { null }
+                } else if (res.text.isNotBlank()) {
+                    info = res.text.take(400)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = e.message ?: e.toString()
+                val (friendly, raw) = Friendly.explain(e)
+                error = friendly
+                errorDetail = raw
+                suggestFree = p.type != ProviderType.POLLINATIONS &&
+                    (p.type == ProviderType.GEMINI || raw.contains("limit: 0") || raw.contains("billing", true) || raw.contains("quota", true))
             } finally {
                 busy = false
             }
@@ -101,7 +119,7 @@ class ImageStudioState {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                onError(e.message ?: e.toString())
+                onError(Friendly.explain(e).first)
             } finally {
                 enhancing = false
             }
@@ -123,15 +141,16 @@ class VideoStudioState {
         error = null
         val m = AppGraph.providers.model(modelKey)
         if (m == null) {
-            error = "Pehle video model chuno"
+            error = "Pehle video model chuno (upar). Video ke liye Gemini (paid), Grok ya OpenRouter key chahiye."
             return
         }
         val p = AppGraph.providers.get(m.providerId) ?: return
         if (prompt.isBlank() && image == null) {
-            error = "Prompt likho (ya start image do)"
+            error = "Video ka scene likho (ya start photo do)."
             return
         }
         error = AppGraph.videos.submit(p, m, VideoParams(prompt.trim(), image, aspect, duration, resolution, audio))
+        if (error == null) prompt = ""
     }
 
     fun enhance(onError: (String) -> Unit) {
@@ -143,7 +162,7 @@ class VideoStudioState {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                onError(e.message ?: e.toString())
+                onError(Friendly.explain(e).first)
             } finally {
                 enhancing = false
             }

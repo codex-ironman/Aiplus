@@ -62,7 +62,7 @@ object VideoClient {
         ProviderType.OPENROUTER -> VideoApi.OPENROUTER
         ProviderType.XAI -> VideoApi.XAI
         ProviderType.OPENAI -> VideoApi.OPENAI
-        ProviderType.ANTHROPIC -> null
+        ProviderType.ANTHROPIC, ProviderType.POLLINATIONS -> null
         ProviderType.OPENAI_COMPAT -> when (p.videoStyle) {
             VideoStyle.OPENAI -> VideoApi.OPENAI
             VideoStyle.OPENROUTER -> VideoApi.OPENROUTER

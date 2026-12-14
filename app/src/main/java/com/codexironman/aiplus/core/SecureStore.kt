@@ -2,7 +2,6 @@ package com.codexironman.aiplus.core
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.util.Base64
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -33,7 +32,7 @@ class SecureStore {
             val c = Cipher.getInstance("AES/GCM/NoPadding")
             c.init(Cipher.ENCRYPT_MODE, key())
             val out = c.iv + c.doFinal(plain.toByteArray(Charsets.UTF_8))
-            Base64.encodeToString(out, Base64.NO_WRAP)
+            B64.encode(out)
         } catch (e: Exception) {
             ""
         }
@@ -42,7 +41,7 @@ class SecureStore {
     fun decrypt(enc: String): String {
         if (enc.isEmpty()) return ""
         return try {
-            val all = Base64.decode(enc, Base64.NO_WRAP)
+            val all = B64.decode(enc)
             val c = Cipher.getInstance("AES/GCM/NoPadding")
             c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, all.copyOfRange(0, 12)))
             String(c.doFinal(all.copyOfRange(12, all.size)), Charsets.UTF_8)

@@ -2,7 +2,7 @@ package com.codexironman.aiplus.github
 
 import android.content.Context
 import android.net.Uri
-import android.util.Base64
+import com.codexironman.aiplus.core.B64
 import com.codexironman.aiplus.core.ApiException
 import com.codexironman.aiplus.core.Http
 import com.codexironman.aiplus.core.Media
@@ -149,12 +149,12 @@ class GitHubApi(private val token: () -> String) {
         if (res.has("data")) throw ApiException(400, "Ye folder hai, file nahi")
         val sha = res.optString("sha")
         val content = res.str("content") ?: ""
-        val bytes = if (content.isNotEmpty() && res.str("encoding") == "base64") Base64.decode(content, Base64.DEFAULT) else blob(o, r, sha)
+        val bytes = if (content.isNotEmpty() && res.str("encoding") == "base64") B64.decode(content) else blob(o, r, sha)
         return GhFileData(sha, bytes, res.optString("html_url"))
     }
 
     private suspend fun blob(o: String, r: String, sha: String): ByteArray =
-        Base64.decode(get("repos/$o/$r/git/blobs/$sha").str("content") ?: "", Base64.DEFAULT)
+        B64.decode(get("repos/$o/$r/git/blobs/$sha").str("content") ?: "")
 
     suspend fun commits(o: String, r: String, branch: String): List<GhCommit> =
         get("repos/$o/$r/commits", mapOf("sha" to branch, "per_page" to "40")).optJSONArray("data").objects().map { GhCommit.from(it) }
@@ -173,7 +173,7 @@ class GitHubApi(private val token: () -> String) {
             // Empty repo: the contents API can create the first commits.
             var last = ""
             for (c in changes.filter { !it.delete }) {
-                val body = jobj("message" to message, "content" to Base64.encodeToString(c.bytes ?: ByteArray(0), Base64.NO_WRAP))
+                val body = jobj("message" to message, "content" to B64.encode(c.bytes ?: ByteArray(0)))
                 last = send("PUT", "repos/$o/$r/contents/${c.path}", body).optJSONObject("commit")?.str("sha") ?: last
             }
             return last
@@ -188,7 +188,7 @@ class GitHubApi(private val token: () -> String) {
             } else {
                 val blob = send(
                     "POST", "repos/$o/$r/git/blobs",
-                    jobj("content" to Base64.encodeToString(c.bytes ?: ByteArray(0), Base64.NO_WRAP), "encoding" to "base64"),
+                    jobj("content" to B64.encode(c.bytes ?: ByteArray(0)), "encoding" to "base64"),
                 )
                 tree.put(jobj("path" to c.path, "mode" to (if (c.path.endsWith("gradlew")) "100755" else "100644"), "type" to "blob", "sha" to blob.str("sha")))
             }

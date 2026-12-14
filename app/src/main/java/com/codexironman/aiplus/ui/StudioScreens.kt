@@ -6,19 +6,24 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -29,11 +34,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.codexironman.aiplus.AppGraph
+import com.codexironman.aiplus.ai.Friendly
+import com.codexironman.aiplus.ai.ImageStudioState
 import com.codexironman.aiplus.ai.VideoClient
 import com.codexironman.aiplus.core.Media
 import com.codexironman.aiplus.core.timeAgo
 import com.codexironman.aiplus.core.toast
 import com.codexironman.aiplus.data.MediaItem
+import com.codexironman.aiplus.data.Provider
 import com.codexironman.aiplus.data.ProviderType
 import com.codexironman.aiplus.data.VideoJob
 import kotlinx.coroutines.Dispatchers
@@ -42,32 +50,24 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
-private fun AddImageTile(onGallery: () -> Unit, onCamera: () -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(
-            Modifier.size(72.dp).clip(RoundedCornerShape(10.dp))
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp)).clickable(onClick = onGallery),
-            contentAlignment = Alignment.Center,
-        ) { Icon(Icons.Filled.AddPhotoAlternate, "Gallery") }
-        Box(
-            Modifier.size(72.dp).clip(RoundedCornerShape(10.dp))
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp)).clickable(onClick = onCamera),
-            contentAlignment = Alignment.Center,
-        ) { Icon(Icons.Filled.PhotoCamera, "Camera") }
-    }
+private fun StudioTopBar(title: String, onBack: () -> Unit, onTitle: () -> Unit) {
+    CenterAlignedTopAppBar(
+        navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+        title = { ModelTitle(title, onTitle) },
+    )
 }
 
-// ============================ IMAGE STUDIO ============================
+// ============================ IMAGES ============================
 
 @Composable
-fun ImageStudioScreen(nav: NavController) {
+fun ImageScreen(nav: NavController) {
     val ctx = LocalContext.current
     val st = AppGraph.imageStudio
-    val settings = AppGraph.settings
-    val model = AppGraph.providers.model(settings["imageModel"])
+    val key = AppGraph.resolveModelKey("image")
+    val model = AppGraph.providers.model(key)
     val provider = model?.let { AppGraph.providers.get(it.providerId) }
     val scope = rememberCoroutineScope()
-    var picker by remember { mutableStateOf(false) }
+    var showModels by remember { mutableStateOf(false) }
     var view by remember { mutableStateOf<String?>(null) }
     var cameraFile by remember { mutableStateOf<File?>(null) }
 
@@ -83,80 +83,77 @@ fun ImageStudioScreen(nav: NavController) {
         }
     }
     val images = AppGraph.media.items.filter { it.type == "image" }
-    val isOpenAi = provider?.type == ProviderType.OPENAI || provider?.type == ProviderType.OPENAI_COMPAT
 
-    ScreenScaffold(
-        title = "Image Studio",
-        actions = { IconButton(onClick = { nav.navigate("gallery") }) { Icon(Icons.Filled.PhotoLibrary, "Gallery") } },
+    Scaffold(
+        topBar = { StudioTopBar(model?.name ?: "Image model chuno", onBack = { nav.popBackStack() }, onTitle = { showModels = true }) },
+        bottomBar = {
+            PromptBar(
+                value = st.prompt,
+                onValueChange = { st.prompt = it },
+                placeholder = if (st.inputs.isEmpty()) "Kya banana hai? likho…" else "Photo mein kya badlun?",
+                busy = st.busy,
+                onSend = { st.generate(key) },
+                onStop = { st.cancel() },
+                attachments = st.inputs,
+                onRemoveAttachment = { st.inputs.remove(it) },
+                onViewAttachment = { view = it },
+                onPickGallery = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                onCamera = {
+                    val f = Media.newCameraFile(ctx)
+                    cameraFile = f
+                    try {
+                        camera.launch(Media.uriFor(ctx, f))
+                    } catch (e: Exception) {
+                        toast(ctx, "Camera nahi khula")
+                    }
+                },
+                topContent = { ImageOptions(st, provider) },
+            )
+        },
     ) { pad ->
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(110.dp),
+            columns = GridCells.Adaptive(150.dp),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                start = 12.dp, end = 12.dp,
-                top = pad.calculateTopPadding() + 6.dp, bottom = pad.calculateBottomPadding() + 24.dp,
+                start = 12.dp, end = 12.dp, top = pad.calculateTopPadding() + 4.dp, bottom = pad.calculateBottomPadding() + 12.dp,
             ),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ModelButton(model, "Image model chuno 🎨") { picker = true }
-                    OutlinedTextField(
-                        value = st.prompt, onValueChange = { st.prompt = it },
-                        label = { Text("Kya banana hai? (Hindi/English)") },
-                        minLines = 3, maxLines = 8, modifier = Modifier.fillMaxWidth(),
-                    )
-                    TextButton(onClick = { st.enhance { toast(ctx, it) } }, enabled = !st.enhancing && st.prompt.isNotBlank()) {
-                        Icon(Icons.Filled.AutoAwesome, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (st.enhancing) "Behtar ho raha hai…" else "AI se prompt behtar karo")
-                    }
-                    Text(
-                        "Reference / edit ke liye image (optional)", style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(st.inputs.toList()) { a ->
-                            Thumb(a, Modifier.size(72.dp), onClick = { view = a }, onRemove = { st.inputs.remove(a) })
-                        }
-                        item {
-                            AddImageTile(
-                                onGallery = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                                onCamera = {
-                                    val f = Media.newCameraFile(ctx)
-                                    cameraFile = f
-                                    try {
-                                        camera.launch(Media.uriFor(ctx, f))
-                                    } catch (e: Exception) {
-                                        toast(ctx, "Camera nahi khula")
-                                    }
-                                },
-                            )
-                        }
-                    }
-                    ChoiceChips("Aspect ratio", listOf("auto", "1:1", "16:9", "9:16", "4:3", "3:4"), st.aspect, { st.aspect = it }) {
-                        if (it == "auto") "Auto" else it
-                    }
-                    ChoiceChips("Kitni images", listOf("1", "2", "3", "4"), st.count.toString(), { st.count = it.toInt() })
-                    if (isOpenAi) ChoiceChips("Quality", listOf("auto", "low", "medium", "high"), st.quality, { st.quality = it })
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (st.busy) {
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            ElapsedText(st.startedAt)
-                            Spacer(Modifier.weight(1f))
-                            OutlinedButton(onClick = { st.cancel() }) { Text("Cancel") }
-                        }
-                    } else {
-                        Button(onClick = { st.generate(settings["imageModel"]) }, modifier = Modifier.fillMaxWidth(), enabled = model != null) {
-                            Icon(Icons.Filled.Brush, null)
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (st.inputs.isEmpty()) "Generate" else "Edit / Generate")
+                        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Image ban rahi hai…", Modifier.weight(1f))
+                                    ElapsedText(st.startedAt)
+                                }
+                                LinearProgressIndicator(Modifier.fillMaxWidth())
+                            }
                         }
                     }
-                    st.error?.let { ErrorBox(it) }
+                    st.error?.let { err ->
+                        ErrorCard(
+                            message = err,
+                            detail = st.errorDetail,
+                            onRetry = { st.generate(key) },
+                            extra = if (st.suggestFree) {
+                                UiAction("Free images use karo") {
+                                    val k = AppGraph.useFreeImages()
+                                    toast(ctx, "Free image model set ho gaya")
+                                    st.generate(k)
+                                }
+                            } else null,
+                        )
+                    }
                     st.info?.let { InfoBox(it) }
-                    if (images.isNotEmpty()) Text("Banayi gayi images (${images.size})", style = MaterialTheme.typography.titleSmall)
+                    if (images.isEmpty() && !st.busy) {
+                        EmptyState(
+                            Icons.Outlined.Image, "Image banao",
+                            "Neeche likho kya chahiye. + se photo jod ke usme badlav bhi karwa sakte ho.",
+                        )
+                    }
                 }
             }
             items(images, key = { it.id }) { item ->
@@ -165,17 +162,17 @@ fun ImageStudioScreen(nav: NavController) {
         }
     }
 
-    if (picker) {
-        ModelPickerDialog(
-            title = "Image model 🎨",
-            filter = { it.imageOut },
-            onDismiss = { picker = false },
+    if (showModels) {
+        ModelSheet(
+            kind = ModelKind.IMAGE,
+            currentKey = key,
+            onDismiss = { showModels = false },
             onPick = {
-                settings["imageModel"] = it.key
-                picker = false
+                AppGraph.settings["imageModel"] = it.key
+                showModels = false
             },
-            onOpenSettings = {
-                picker = false
+            onManageKeys = {
+                showModels = false
                 nav.navigate("settings")
             },
         )
@@ -195,18 +192,46 @@ fun ImageStudioScreen(nav: NavController) {
     }
 }
 
-// ============================ VIDEO STUDIO ============================
+@Composable
+private fun ImageOptions(st: ImageStudioState, provider: Provider?) {
+    val ctx = LocalContext.current
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AssistChip(
+            onClick = { st.enhance { toast(ctx, it) } },
+            enabled = st.prompt.isNotBlank() && !st.enhancing,
+            leadingIcon = { Icon(Icons.Filled.AutoAwesome, null, Modifier.size(16.dp)) },
+            label = { Text(if (st.enhancing) "Sudhar raha…" else "Prompt sudharo") },
+        )
+        listOf("auto", "1:1", "16:9", "9:16").forEach { a ->
+            FilterChip(selected = st.aspect == a, onClick = { st.aspect = a }, label = { Text(if (a == "auto") "Auto" else a) })
+        }
+        listOf(1, 2, 4).forEach { n ->
+            FilterChip(selected = st.count == n, onClick = { st.count = n }, label = { Text("×$n") })
+        }
+        if (provider?.type == ProviderType.OPENAI || provider?.type == ProviderType.OPENAI_COMPAT) {
+            listOf("auto", "low", "high").forEach { q ->
+                FilterChip(selected = st.quality == q, onClick = { st.quality = q }, label = { Text("Q: $q") })
+            }
+        }
+    }
+}
+
+// ============================ VIDEOS ============================
 
 @Composable
-fun VideoStudioScreen(nav: NavController) {
+fun VideoScreen(nav: NavController) {
     val ctx = LocalContext.current
     val st = AppGraph.videoStudio
-    val settings = AppGraph.settings
-    val model = AppGraph.providers.model(settings["videoModel"])
+    val key = AppGraph.resolveModelKey("video")
+    val model = AppGraph.providers.model(key)
     val provider = model?.let { AppGraph.providers.get(it.providerId) }
     val api = provider?.let { VideoClient.apiFor(it) }
     val scope = rememberCoroutineScope()
-    var picker by remember { mutableStateOf(false) }
+    var showModels by remember { mutableStateOf(false) }
     var play by remember { mutableStateOf<String?>(null) }
     var viewImage by remember { mutableStateOf<String?>(null) }
     var cameraFile by remember { mutableStateOf<File?>(null) }
@@ -221,78 +246,78 @@ fun VideoStudioScreen(nav: NavController) {
     }
 
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) scope.launch {
-            st.image = withContext(Dispatchers.IO) { Media.importImage(ctx, uri, 1920)?.absolutePath }
-        }
+        if (uri != null) scope.launch { st.image = withContext(Dispatchers.IO) { Media.importImage(ctx, uri, 1920)?.absolutePath } }
     }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val f = cameraFile
-        if (ok && f != null) scope.launch {
-            st.image = withContext(Dispatchers.IO) { Media.importImage(ctx, Uri.fromFile(f), 1920)?.absolutePath }
-        }
+        if (ok && f != null) scope.launch { st.image = withContext(Dispatchers.IO) { Media.importImage(ctx, Uri.fromFile(f), 1920)?.absolutePath } }
     }
     val jobs = AppGraph.videos.jobs
 
-    ScreenScaffold(
-        title = "Video Studio",
-        actions = { IconButton(onClick = { nav.navigate("gallery") }) { Icon(Icons.Filled.VideoLibrary, "Gallery") } },
+    Scaffold(
+        topBar = { StudioTopBar(model?.name ?: "Video model chuno", onBack = { nav.popBackStack() }, onTitle = { showModels = true }) },
+        bottomBar = {
+            PromptBar(
+                value = st.prompt,
+                onValueChange = { st.prompt = it },
+                placeholder = "Video ka scene likho…",
+                busy = false,
+                onSend = { st.submit(key) },
+                onStop = {},
+                attachments = listOfNotNull(st.image),
+                onRemoveAttachment = { st.image = null },
+                onViewAttachment = { viewImage = it },
+                onPickGallery = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                onCamera = {
+                    val f = Media.newCameraFile(ctx)
+                    cameraFile = f
+                    try {
+                        camera.launch(Media.uriFor(ctx, f))
+                    } catch (e: Exception) {
+                        toast(ctx, "Camera nahi khula")
+                    }
+                },
+                topContent = {
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        AssistChip(
+                            onClick = { st.enhance { toast(ctx, it) } },
+                            enabled = st.prompt.isNotBlank() && !st.enhancing,
+                            leadingIcon = { Icon(Icons.Filled.AutoAwesome, null, Modifier.size(16.dp)) },
+                            label = { Text(if (st.enhancing) "Sudhar raha…" else "Prompt sudharo") },
+                        )
+                        aspects.forEach { a -> FilterChip(selected = st.aspect == a, onClick = { st.aspect = a }, label = { Text(a) }) }
+                        durations.forEach { d -> FilterChip(selected = st.duration == d, onClick = { st.duration = d }, label = { Text("${d}s") }) }
+                        resolutions.forEach { r -> FilterChip(selected = st.resolution == r, onClick = { st.resolution = r }, label = { Text(r) }) }
+                        if (VideoClient.hasAudioToggle(api)) {
+                            FilterChip(selected = st.audio, onClick = { st.audio = !st.audio }, label = { Text("Awaaz") })
+                        }
+                    }
+                },
+            )
+        },
     ) { pad ->
         LazyColumn(
             Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = 12.dp, end = 12.dp,
-                top = pad.calculateTopPadding() + 6.dp, bottom = pad.calculateBottomPadding() + 24.dp,
-            ),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = pad.calculateTopPadding() + 4.dp, bottom = pad.calculateBottomPadding() + 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ModelButton(model, "Video model chuno 🎬") { picker = true }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (model != null && api == null) {
-                        ErrorBox("Is provider ka video API set nahi hai. Settings → provider → 'Video API style' chuno.")
+                        ErrorCard("Is provider ka video API set nahi hai. Settings → provider → Advanced → Video API.")
                     }
-                    OutlinedTextField(
-                        value = st.prompt, onValueChange = { st.prompt = it },
-                        label = { Text("Video ka scene likho (Hindi/English)") },
-                        minLines = 3, maxLines = 8, modifier = Modifier.fillMaxWidth(),
-                    )
-                    TextButton(onClick = { st.enhance { toast(ctx, it) } }, enabled = !st.enhancing && st.prompt.isNotBlank()) {
-                        Icon(Icons.Filled.AutoAwesome, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (st.enhancing) "Behtar ho raha hai…" else "AI se prompt behtar karo")
-                    }
-                    Text("Start image (optional — image se video)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val img = st.image
-                        if (img != null) Thumb(img, Modifier.size(72.dp), onClick = { viewImage = img }, onRemove = { st.image = null })
-                        AddImageTile(
-                            onGallery = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                            onCamera = {
-                                val f = Media.newCameraFile(ctx)
-                                cameraFile = f
-                                try {
-                                    camera.launch(Media.uriFor(ctx, f))
-                                } catch (e: Exception) {
-                                    toast(ctx, "Camera nahi khula")
-                                }
-                            },
+                    st.error?.let { ErrorCard(it) }
+                    if (jobs.isEmpty()) {
+                        EmptyState(
+                            Icons.Outlined.Movie, "Video banao",
+                            "Scene likho ya + se photo do. Video banne mein 1–5 min lagte hain; app band karke bhi aa sakte ho.\n" +
+                                "Note: Gemini Veo sirf paid key par chalta hai.",
                         )
                     }
-                    ChoiceChips("Aspect ratio", aspects, st.aspect, { st.aspect = it })
-                    ChoiceChips("Duration (sec)", durations.map { it.toString() }, st.duration.toString(), { st.duration = it.toInt() })
-                    ChoiceChips("Resolution", resolutions, st.resolution, { st.resolution = it })
-                    if (VideoClient.hasAudioToggle(api)) CheckRow("🔊 Audio bhi banao", st.audio) { st.audio = it }
-                    Button(onClick = { st.submit(settings["videoModel"]) }, modifier = Modifier.fillMaxWidth(), enabled = model != null) {
-                        Icon(Icons.Filled.Movie, null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Video banao")
-                    }
-                    Text(
-                        "Video banne mein 1–5 min lagte hain. Aap dusre tab pe ja sakte ho, ye background mein chalta rahega.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    st.error?.let { ErrorBox(it) }
-                    if (jobs.isNotEmpty()) Text("Videos", style = MaterialTheme.typography.titleSmall)
                 }
             }
             items(jobs, key = { it.id }) { job ->
@@ -309,17 +334,17 @@ fun VideoStudioScreen(nav: NavController) {
         }
     }
 
-    if (picker) {
-        ModelPickerDialog(
-            title = "Video model 🎬",
-            filter = { it.videoOut },
-            onDismiss = { picker = false },
+    if (showModels) {
+        ModelSheet(
+            kind = ModelKind.VIDEO,
+            currentKey = key,
+            onDismiss = { showModels = false },
             onPick = {
-                settings["videoModel"] = it.key
-                picker = false
+                AppGraph.settings["videoModel"] = it.key
+                showModels = false
             },
-            onOpenSettings = {
-                picker = false
+            onManageKeys = {
+                showModels = false
                 nav.navigate("settings")
             },
         )
@@ -330,20 +355,31 @@ fun VideoStudioScreen(nav: NavController) {
 
 @Composable
 private fun JobCard(job: VideoJob, onPlay: (String) -> Unit, onRetry: () -> Unit, onDelete: () -> Unit) {
-    ElevatedCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(job.prompt.ifBlank { "(image se video)" }, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            Text("${job.modelName} · ${timeAgo(job.created)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(job.prompt.ifBlank { "Photo se video" }, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        "${job.modelName} · ${timeAgo(job.created)}",
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(onClick = onDelete) { Icon(Icons.Filled.DeleteOutline, "Delete") }
+            }
             when (job.status) {
                 "done" -> {
                     val path = job.path
                     if (path != null && File(path).exists()) {
-                        VideoThumb(path, Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp)).clickable { onPlay(path) })
+                        VideoThumb(path, Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)).clickable { onPlay(path) })
                     } else {
-                        Text("File nahi mili (delete ho gayi?)")
+                        Text("File nahi mili", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                "failed" -> ErrorBox(job.error ?: "Failed")
+                "failed" -> {
+                    val raw = job.error ?: "Failed"
+                    ErrorCard(Friendly.text(raw), raw, onRetry = onRetry)
+                }
                 else -> {
                     if (job.progress in 1..100) {
                         LinearProgressIndicator(progress = { job.progress / 100f }, modifier = Modifier.fillMaxWidth())
@@ -351,19 +387,11 @@ private fun JobCard(job: VideoJob, onPlay: (String) -> Unit, onRetry: () -> Unit
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            if (job.status == "starting") "Shuru ho raha hai…" else "Ban raha hai…" + if (job.progress > 0) " ${job.progress}%" else "",
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                        Spacer(Modifier.weight(1f))
+                        val label = if (job.status == "starting") "Shuru ho raha hai…" else "Ban raha hai…" + (if (job.progress > 0) " ${job.progress}%" else "")
+                        Text(label, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
                         ElapsedText(job.created)
                     }
                 }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (job.status == "failed") TextButton(onClick = onRetry) { Text("Retry") }
-                Spacer(Modifier.weight(1f))
-                IconButton(onClick = onDelete) { Icon(Icons.Filled.DeleteOutline, "Delete") }
             }
         }
     }
@@ -381,19 +409,16 @@ fun GalleryScreen(nav: NavController) {
     var confirm by remember { mutableStateOf<MediaItem?>(null) }
     val shown = all.filter { filter == "all" || it.type == filter }
 
-    ScreenScaffold(title = "Gallery", subtitle = "${all.size} items", onBack = { nav.popBackStack() }) { pad ->
+    ScreenScaffold(title = "Gallery", subtitle = "${all.size} cheezen", onBack = { nav.popBackStack() }) { pad ->
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(110.dp),
+            columns = GridCells.Adaptive(120.dp),
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = 8.dp, end = 8.dp,
-                top = pad.calculateTopPadding() + 4.dp, bottom = pad.calculateBottomPadding() + 16.dp,
-            ),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = pad.calculateTopPadding() + 4.dp, bottom = pad.calculateBottomPadding() + 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                ChoiceChips("Filter", listOf("all", "image", "video"), filter, { filter = it }) {
+                OptionRow(null, listOf("all", "image", "video"), filter, { filter = it }) {
                     when (it) {
                         "image" -> "Images"
                         "video" -> "Videos"
@@ -403,18 +428,18 @@ fun GalleryScreen(nav: NavController) {
             }
             if (shown.isEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    EmptyState(Icons.Filled.PhotoLibrary, "Abhi kuch nahi", "Image / Video Studio se kuch banao.")
+                    EmptyState(Icons.Outlined.PhotoLibrary, "Abhi kuch nahi", "Images ya Video screen se kuch banao.")
                 }
             }
             items(shown, key = { it.id }) { m ->
                 Box {
                     if (m.type == "video") {
-                        VideoThumb(m.path, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(10.dp)).clickable { play = m.path })
+                        VideoThumb(m.path, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).clickable { play = m.path })
                     } else {
                         Thumb(m.path, Modifier.fillMaxWidth().aspectRatio(1f), onClick = { viewImage = m.path })
                     }
-                    IconButton(onClick = { confirm = m }, modifier = Modifier.align(Alignment.TopEnd).size(32.dp)) {
-                        Icon(Icons.Filled.DeleteOutline, "Delete", tint = MaterialTheme.colorScheme.onPrimary)
+                    IconButton(onClick = { confirm = m }, modifier = Modifier.align(Alignment.TopEnd).size(34.dp)) {
+                        Icon(Icons.Filled.DeleteOutline, "Delete", tint = androidx.compose.ui.graphics.Color.White)
                     }
                 }
             }

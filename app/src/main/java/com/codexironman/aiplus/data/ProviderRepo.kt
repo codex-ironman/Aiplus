@@ -131,6 +131,11 @@ class ProviderRepo(ctx: Context, private val secure: SecureStore) {
         return list.size
     }
 
+    fun setModels(pid: String, list: List<ModelInfo>) {
+        models[pid] = list
+        saveModels()
+    }
+
     fun setOverride(key: String, caps: Caps) {
         overrides[key] = caps
         saveMeta()

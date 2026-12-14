@@ -16,6 +16,7 @@ enum class ProviderType(val label: String) {
     OPENROUTER("OpenRouter"),
     XAI("xAI Grok"),
     OPENAI_COMPAT("OpenAI-compatible"),
+    POLLINATIONS("Free images (Pollinations)"),
 }
 
 /** How a custom (OpenAI-compatible) provider exposes video generation. */
@@ -67,6 +68,7 @@ data class ChatMessage(
     val model: String = "",
     val time: Long = System.currentTimeMillis(),
     val pending: Boolean = false,
+    val errorDetail: String? = null,
 )
 
 data class Chat(
@@ -131,7 +133,7 @@ fun modelFrom(o: JSONObject): ModelInfo = ModelInfo(
 
 fun ChatMessage.toJson(): JSONObject = jobj(
     "id" to id, "role" to role, "text" to text, "images" to jarr(images), "reasoning" to reasoning,
-    "error" to error, "model" to model, "time" to time,
+    "error" to error, "model" to model, "time" to time, "errorDetail" to errorDetail,
 )
 
 fun messageFrom(o: JSONObject): ChatMessage = ChatMessage(
@@ -143,6 +145,7 @@ fun messageFrom(o: JSONObject): ChatMessage = ChatMessage(
     error = o.str("error"),
     model = o.optString("model"),
     time = o.optLong("time"),
+    errorDetail = o.str("errorDetail"),
 )
 
 fun Chat.toJson(): JSONObject = jobj(
