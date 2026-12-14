@@ -41,7 +41,13 @@ jobs:
         env:
           KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
           KS_PW: ${{ secrets.KEYSTORE_PASSWORD }}
+          IN_VARS: ${{ vars.KEYSTORE_BASE64 != '' || vars.KEYSTORE_PASSWORD != '' }}
         run: |
+          echo "secret KEYSTORE_BASE64: $([ -n "$KS_B64" ] && echo set || echo MISSING)"
+          echo "secret KEYSTORE_PASSWORD: $([ -n "$KS_PW" ] && echo set || echo MISSING)"
+          if [ "$IN_VARS" = "true" ]; then
+            echo "::warning::Signing values 'Variables' tab mein mile - inhe 'Secrets' tab mein daalo"
+          fi
           if [ -n "$KS_B64" ] && [ -n "$KS_PW" ]; then
             echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
             echo "KEYSTORE_FILE=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
