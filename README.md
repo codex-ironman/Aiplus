@@ -33,6 +33,6 @@ Keys/tokens phone mein Android Keystore se encrypted rehte hain aur sirf usi pro
 - `v*` tag push karo (jaise `v1.0.1`) → signed APK ke saath GitHub Release apne aap banta hai.
 - Local: Android Studio mein kholo (JDK 17, Gradle 8.11), `gradle :app:assembleDebug`.
 
-Signing key repo secrets mein hai: `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`.
+Release signing ke liye repo secrets: `KEYSTORE_BASE64` (keystore ka base64) aur `KEYSTORE_PASSWORD` (Settings → Secrets and variables → Actions). Optional: `KEY_ALIAS` (default `aiplus`), `KEY_PASSWORD`.
 
 Tech: Kotlin, Jetpack Compose (Material 3), OkHttp, Coil, Markwon. minSdk 29 (Android 10+).
