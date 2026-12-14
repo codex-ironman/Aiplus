@@ -22,6 +22,26 @@ import org.json.JSONObject
 
 data class Turn(val role: String, val text: String, val images: List<String> = emptyList())
 
+/**
+ * Joins back-to-back turns of the same role (e.g. two user messages after a failed reply)
+ * and makes sure the conversation starts with the user — Gemini, DeepSeek and others require it.
+ */
+fun mergeTurns(list: List<Turn>): List<Turn> {
+    val out = ArrayList<Turn>()
+    for (t in list) {
+        if (t.text.isBlank() && t.images.isEmpty()) continue
+        val last = out.lastOrNull()
+        if (last != null && last.role == t.role) {
+            val text = listOf(last.text, t.text).filter { it.isNotBlank() }.joinToString("\n\n")
+            out[out.size - 1] = Turn(t.role, text, last.images + t.images)
+        } else {
+            out.add(t)
+        }
+    }
+    while (out.isNotEmpty() && out.first().role != "user") out.removeAt(0)
+    return out
+}
+
 data class ChatOptions(val temperature: Float? = null, val maxTokens: Int? = null)
 
 sealed class ChatEvent {

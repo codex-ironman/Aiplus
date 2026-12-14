@@ -60,9 +60,11 @@ class ChatEngine(private val scope: CoroutineScope) {
             repo.update(chat.copy(messages = chat.messages + base.copy(error = "${provider.name} ki API key missing hai (Settings).")))
             return
         }
-        val turns = chat.messages
-            .filter { it.error == null && (it.text.isNotBlank() || it.images.isNotEmpty()) }
-            .map { Turn(it.role, it.text, if (it.role == "user") it.images else emptyList()) }
+        val turns = mergeTurns(
+            chat.messages
+                .filter { it.error == null && (it.text.isNotBlank() || it.images.isNotEmpty()) }
+                .map { Turn(it.role, it.text, if (it.role == "user") it.images else emptyList()) }
+        )
         val lastPrompt = chat.messages.lastOrNull { it.role == "user" }?.text ?: ""
         repo.update(chat.copy(messages = chat.messages + base.copy(pending = true)), persist = false)
         busy[chatId] = true
