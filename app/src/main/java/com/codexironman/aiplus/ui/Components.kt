@@ -383,7 +383,8 @@ fun EmptyState(icon: androidx.compose.ui.graphics.vector.ImageVector, title: Str
 @Composable
 fun ScrollColumn(pad: PaddingValues, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp),
+        Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad).imePadding()
+            .verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         content = content,
     )

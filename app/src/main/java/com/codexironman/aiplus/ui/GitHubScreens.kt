@@ -981,7 +981,7 @@ fun FileScreen(nav: NavController) {
             }
         },
     ) { pad ->
-        Box(Modifier.fillMaxSize().padding(pad)) {
+        Box(Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad).imePadding()) {
             when {
                 gh.fileLoading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                 gh.fileError != null -> ErrorBox(gh.fileError ?: "", Modifier.padding(12.dp))
